@@ -47,3 +47,4 @@ tst/io_uring_msg
 /pool_sd
 /pool_ss
 /pool_sw
+.build-nix/

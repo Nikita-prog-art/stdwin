@@ -2,6 +2,8 @@
 
 #include <std/typ/support.h>
 
+#include <cstddef>
+
 namespace stl {
     void xchgPtr(void** l, void** r);
 
@@ -57,6 +59,32 @@ namespace stl {
 
         auto refCount() const noexcept {
             return t_->refCount();
+        }
+
+        // A ref is either empty or points at something, and callers ask that
+        // before dereferencing: `if (ref)`, `if (!ref)`, `ref == nullptr`.
+        bool isEmpty() const noexcept {
+            return t_ == nullptr;
+        }
+
+        explicit operator bool() const noexcept {
+            return t_ != nullptr;
+        }
+
+        bool operator==(::std::nullptr_t) const noexcept {
+            return t_ == nullptr;
+        }
+
+        bool operator!=(::std::nullptr_t) const noexcept {
+            return t_ != nullptr;
+        }
+
+        // Drops this reference without destroying the holder: an owned pool can
+        // be released before the object that owns it goes away.
+        void reset() noexcept {
+            RefCountPtr empty;
+
+            empty.xchg(*this);
         }
 
         // sugar

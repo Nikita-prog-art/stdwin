@@ -5,6 +5,7 @@
 namespace stl {
     // allocator
     void* allocateMemory(size_t len);
+    void deallocateMemory(void* ptr);
     void freeMemory(void* ptr) noexcept;
 
     // string ops

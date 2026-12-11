@@ -34,7 +34,11 @@ if target_is_windows:
 # hash.cpp prefers the system xxHash (it is much faster than the built-in
 # fallback); if the header is there, the binary has to link the library too or
 # every link of libstd fails on XXH3_64bits.
-if any(os.path.exists(p) for p in ("/usr/include/xxhash.h", "/usr/local/include/xxhash.h")):
+# Only for a native link: a cross build has no host libxxhash to point at, and
+# hash.cpp falls back to its built-in implementation there.
+if build.target == build.host and any(
+    os.path.exists(p) for p in ("/usr/include/xxhash.h", "/usr/local/include/xxhash.h")
+):
     build.ldflags += ["-lxxhash"]
 
 std_sources = sorted(build.glob("$(S)/std/*/*.cpp"))

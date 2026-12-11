@@ -362,7 +362,11 @@ void ContImpl::run() noexcept {
         return as->run();
     }
 
-    delete this;
+    // Continuations are allocated with allocateMemory (malloc), so they cannot
+    // be released with operator delete: run the destructor and free the block
+    // the same way it was made.
+    this->~ContImpl();
+    deallocateMemory(this);
 }
 
 SpawnParams::SpawnParams() noexcept

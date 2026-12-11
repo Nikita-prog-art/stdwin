@@ -465,6 +465,30 @@ STD_TEST_SUITE(MainExecutor) {
         STD_INSIST(seen == caller);
     }
 
+    // A cancelled request still has to reach its end before the objects it uses
+    // die: join() keeps ticking instead of assuming the loop is idle.
+    STD_TEST(MainExecutorJoinFinishesCancelledFibers) {
+        auto pool = ObjPool::fromMemory();
+        auto* main = MainExecutor::create(pool.mutPtr());
+        auto* exec = main->coro();
+        auto* ch = Channel::create(pool.mutPtr(), exec, (size_t)1);
+        int finished = 0;
+
+        exec->spawn([&] {
+            void* value = nullptr;
+            ch->dequeue(&value);
+            finished = 1;
+        });
+
+        main->pollOnce(monotonicNowUs() + 1000);
+        STD_INSIST(finished == 0);
+
+        ch->close();
+        exec->join();
+
+        STD_INSIST(finished == 1);
+    }
+
     STD_TEST(MainExecutorInterleavesParkedFibers) {
         auto pool = ObjPool::fromMemory();
         auto* main = MainExecutor::create(pool.mutPtr());

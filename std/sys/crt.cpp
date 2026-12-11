@@ -21,6 +21,10 @@ void* stl::allocateMemory(size_t len) {
     return 0;
 }
 
+void stl::deallocateMemory(void* ptr) {
+    free(ptr);
+}
+
 void stl::freeMemory(void* ptr) noexcept {
     free(ptr);
 }

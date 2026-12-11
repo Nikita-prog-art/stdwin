@@ -106,6 +106,109 @@ namespace {
         }
     };
 
+    // A task pool that never runs anything: submit only queues, and whoever
+    // ticks -- the main thread, inside MainExecutor::pollOnce -- runs the batch
+    // on its own stack. That is what keeps user code on the thread that owns the
+    // window, the GL context and the text backends.
+    struct QueuePool: public ThreadPool {
+        Mutex* mutex_;
+        ScopedFD wakeR_;
+        ScopedFD wakeW_;
+        IntrusiveList queue_;
+        u64 owner_;
+
+        QueuePool(ObjPool* pool)
+            : mutex_(Mutex::create(pool))
+            , owner_(Thread::currentThreadId())
+        {
+            createSocketPairFD(wakeR_, wakeW_);
+            wakeR_.setNonBlocking();
+            wakeW_.setNonBlocking();
+        }
+
+        void submitTasks(IntrusiveList& tasks) noexcept override {
+            LockGuard lock(mutex_);
+
+            queue_.pushBack(tasks);
+
+            char b = 1;
+
+            stdWrite(wakeW_.get(), &b, 1);
+        }
+
+        bool workerId(size_t* id) noexcept override {
+            if (Thread::currentThreadId() != owner_) {
+                return false;
+            }
+
+            *id = 0;
+
+            return true;
+        }
+
+        void flushLocal() noexcept override {
+        }
+
+        void join() noexcept override {
+        }
+
+        bool empty() noexcept {
+            LockGuard lock(mutex_);
+
+            return queue_.empty();
+        }
+
+        // True when at least one continuation is queued after waiting no longer
+        // than the deadline (~0 means forever).
+        bool wait(u64 deadlineUs) noexcept {
+            if (!empty()) {
+                return true;
+            }
+
+            i32 timeoutMs = -1;
+
+            if (deadlineUs != ~0ull) {
+                const u64 now = monotonicNowUs();
+                const u64 left = deadlineUs > now ? deadlineUs - now : 0;
+
+                timeoutMs = (i32)min((left + 999) / 1000, (u64)60000);
+            }
+
+            StdPollFD pfd{wakeR_.get(), stdPollIn, 0};
+
+            stdPoll(&pfd, 1, timeoutMs);
+
+            char buf[64];
+
+            while (stdRead(wakeR_.get(), buf, sizeof(buf)) > 0) {
+            }
+
+            return !empty();
+        }
+
+        // Runs the batch queued right now, on the calling thread. A fiber that
+        // yields inside the batch re-queues itself; that is the next tick, not
+        // this one, so a yielding loop cannot starve the caller.
+        bool drain() noexcept {
+            IntrusiveList local;
+
+            {
+                LockGuard lock(mutex_);
+
+                queue_.xchg(local);
+            }
+
+            bool ran = false;
+
+            while (auto task = (Task*)local.popFrontOrNull()) {
+                ran = true;
+                task->run();
+            }
+
+            return ran;
+        }
+    };
+
     struct CoroExecutorImpl: public CoroExecutor {
         alignas(64) int inflight_ = 0;
         JoinPipe* join_;
@@ -114,6 +217,9 @@ namespace {
         ThreadPool* pool_;
 
         CoroExecutorImpl(ObjPool* pool, size_t threads);
+        // Injected dispatch pool, `slots` continuation slots: the shape a
+        // caller-driven executor (MainExecutor) needs.
+        CoroExecutorImpl(ObjPool* pool, ThreadPool* tasks, size_t slots);
         ~CoroExecutorImpl() noexcept;
 
         void join() noexcept override;
@@ -169,6 +275,16 @@ CoroExecutorImpl::CoroExecutorImpl(ObjPool* pool, size_t threads)
     , pool_(ThreadPool::workStealing(pool, threads, io_->hooks()))
 {
     for (size_t i = 0; i < threads; ++i) {
+        conts_.pushBack(nullptr);
+    }
+}
+
+CoroExecutorImpl::CoroExecutorImpl(ObjPool* pool, ThreadPool* tasks, size_t slots)
+    : join_(pool->make<JoinPipe>())
+    , io_(IoReactor::create(pool, this, slots ? slots : 1))
+    , pool_(tasks)
+{
+    for (size_t i = 0; i < slots; ++i) {
         conts_.pushBack(nullptr);
     }
 }
@@ -449,8 +565,41 @@ Mutex* CoroExecutor::createMutex(ObjPool* pool) {
     return createSemaphoreImpl(pool, 1);
 }
 
+struct MainExecutorImpl final: public CoroExecutorImpl, public MainExecutor {
+    QueuePool* queue_;
+
+    MainExecutorImpl(ObjPool* pool)
+        : CoroExecutorImpl(pool, queue_ = pool->make<QueuePool>(pool), 1)
+    {
+    }
+
+    void join() noexcept override {
+        while (stdAtomicFetch(&inflight_, MemoryOrder::Acquire) > 0) {
+            if (!pollOnce(monotonicNowUs() + 2000)) {
+                stdYield();
+            }
+        }
+    }
+
+    bool pollOnce(u64 deadlineUs) override {
+        if (!queue_->wait(deadlineUs)) {
+            return false;
+        }
+
+        return queue_->drain();
+    }
+
+    CoroExecutor* coro() noexcept override {
+        return this;
+    }
+};
+
 CoroExecutor* CoroExecutor::create(ObjPool* pool, size_t threads) {
     return pool->make<CoroExecutorImpl>(pool, threads);
+}
+
+MainExecutor* MainExecutor::create(ObjPool* pool) {
+    return pool->make<MainExecutorImpl>(pool);
 }
 
 SpawnParams& SpawnParams::setStackSize(size_t v) noexcept {

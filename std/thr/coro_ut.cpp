@@ -1,4 +1,5 @@
 #include "coro.h"
+#include "thread.h"
 
 #include "pool.h"
 #include "guard.h"
@@ -437,5 +438,55 @@ STD_TEST_SUITE(CoroOffload) {
         });
 
         STD_INSIST(waiter.wait() == 6);
+    }
+}
+
+STD_TEST_SUITE(MainExecutor) {
+    // The UI flavor: nothing runs until the owner ticks, and everything runs on
+    // the tick's thread, so a window, a GL context and the text backends stay
+    // where they were created.
+    STD_TEST(MainExecutorRunsOnlyOnTheCallingThread) {
+        auto pool = ObjPool::fromMemory();
+        auto* main = MainExecutor::create(pool.mutPtr());
+        auto* exec = main->coro();
+        const u64 caller = Thread::currentThreadId();
+        u64 seen = 0;
+        bool ran = false;
+
+        exec->spawn([&] {
+            seen = Thread::currentThreadId();
+            ran = true;
+        });
+
+        STD_INSIST(!ran);
+
+        STD_INSIST(main->pollOnce(monotonicNowUs() + 1000000));
+        STD_INSIST(ran);
+        STD_INSIST(seen == caller);
+    }
+
+    STD_TEST(MainExecutorInterleavesParkedFibers) {
+        auto pool = ObjPool::fromMemory();
+        auto* main = MainExecutor::create(pool.mutPtr());
+        auto* exec = main->coro();
+        auto* ch = Channel::create(pool.mutPtr(), exec, (size_t)1);
+        int order = 0;
+        int boxed = 5;
+
+        exec->spawn([&] {
+            void* value = nullptr;
+            ch->dequeue(&value);
+            order = order * 10 + *(int*)value;
+        });
+
+        exec->spawn([&] {
+            ch->enqueue(&boxed);
+        });
+
+        for (int i = 0; i < 100 && order == 0; ++i) {
+            main->pollOnce(monotonicNowUs() + 1000);
+        }
+
+        STD_INSIST(order == 5);
     }
 }

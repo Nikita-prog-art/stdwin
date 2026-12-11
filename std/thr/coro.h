@@ -69,4 +69,24 @@ namespace stl {
 
         static CoroExecutor* create(ObjPool* pool, size_t threads);
     };
+
+    // An executor that runs on the thread that ticks it. A window, a GL context
+    // and every text backend are bound to the thread that created them, so a UI
+    // cannot let a scheduler resume its fibers wherever it likes: this flavor
+    // never runs anything by itself, `pollOnce` does, on the caller's thread.
+    //
+    // The reactor still owns a thread for the fds; it hands completed requests
+    // back through a queue that pollOnce drains, so a fiber parked on IO resumes
+    // on the window thread with no cross-thread hop in the user code.
+    struct MainExecutor {
+        // Waits up to `deadlineUs` for queued continuations (never past it), runs
+        // everything queued so far on the calling thread and returns whether it
+        // ran anything.
+        virtual bool pollOnce(u64 deadlineUs) = 0;
+
+        // The executor interface (spawn, yield, io) of the same object.
+        virtual CoroExecutor* coro() noexcept = 0;
+
+        static MainExecutor* create(ObjPool* pool);
+    };
 }

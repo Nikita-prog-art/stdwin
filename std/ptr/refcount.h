@@ -10,10 +10,19 @@ namespace stl {
         T* t_;
 
     public:
+        // An empty pointer is a valid state: a member can be decided at runtime
+        // (own this pool or hold the caller's) without a dummy object.
+        RefCountPtr() noexcept
+            : t_(nullptr)
+        {
+        }
+
         RefCountPtr(T* t) noexcept
             : t_(t)
         {
-            O::ref(t_);
+            if (t_ != nullptr) {
+                O::ref(t_);
+            }
         }
 
         RefCountPtr(const RefCountPtr& ptr) noexcept
@@ -22,7 +31,9 @@ namespace stl {
         }
 
         ~RefCountPtr() noexcept {
-            O::unref(t_);
+            if (t_ != nullptr) {
+                O::unref(t_);
+            }
         }
 
         RefCountPtr& operator=(const RefCountPtr& r) noexcept {

@@ -385,4 +385,57 @@ STD_TEST_SUITE(CoroOffload) {
 
         STD_INSIST(f.wait() == 1);
     }
+
+    // A single-worker executor is the "main thread" flavor the UI needs: every
+    // fiber runs on the one worker, so window/GL/text state stays affine, while
+    // a fiber that parks on IO lets the others run. Nothing here needs a second
+    // OS thread, which is what makes it usable from an event loop.
+    STD_TEST(SingleWorkerInterleaves) {
+        auto opool = ObjPool::fromMemory();
+        auto exec = CoroExecutor::create(opool.mutPtr(), 1);
+        auto* ch = Channel::create(opool.mutPtr(), exec, (size_t)1);
+        int order = 0;
+        int boxed = 7;
+
+        auto consumer = async(exec, [&] {
+            void* value = nullptr;
+            ch->dequeue(&value);
+            order = order * 10 + 2;
+            return *(int*)value;
+        });
+
+        auto producer = async(exec, [&] {
+            order = order * 10 + 1;
+            ch->enqueue(&boxed);
+            return 1;
+        });
+
+        STD_INSIST(consumer.wait() == 7);
+        STD_INSIST(producer.wait() == 1);
+        STD_INSIST(order == 12);
+    }
+
+    // Future::wait() inside a fiber parks it instead of the thread: the same
+    // worker keeps running the rest of the program, so a synchronous-looking
+    // call does not stall the loop.
+    STD_TEST(WaitInsideFiberDoesNotStallTheLoop) {
+        auto opool = ObjPool::fromMemory();
+        auto exec = CoroExecutor::create(opool.mutPtr(), 1);
+        int ticks = 0;
+
+        auto ticker = async(exec, [&] {
+            for (int i = 0; i < 3; ++i) {
+                ++ticks;
+                exec->yield();
+            }
+            return ticks;
+        });
+
+        auto waiter = async(exec, [&] {
+            const int inner = ticker.wait();
+            return inner + ticks;
+        });
+
+        STD_INSIST(waiter.wait() == 6);
+    }
 }

@@ -62,6 +62,10 @@ namespace {
         struct Worker: public Runable {
             ThreadPoolImpl* pool_;
             Thread* thread_;
+            // Index in the executor's continuation table: a single-worker pool is
+            // how a UI runs everything on one thread, and CoroExecutor sizes that
+            // table by the worker count, so the worker has to know its slot.
+            size_t index_ = 0;
 
             Worker(ThreadPoolImpl* p, ObjPool* opool) noexcept
                 : pool_(p)
@@ -107,7 +111,7 @@ ThreadPoolImpl::ThreadPoolImpl(ObjPool* pool, size_t numThreads)
     , workers_(pool)
 {
     for (size_t i = 0; i < numThreads; ++i) {
-        workers_.insertKeyed(this, pool);
+        workers_.insertKeyed(this, pool)->index_ = i;
     }
 }
 
@@ -140,7 +144,24 @@ ThreadPoolImpl::~ThreadPoolImpl() noexcept {
     });
 }
 
-bool ThreadPoolImpl::workerId(size_t*) noexcept {
+bool ThreadPoolImpl::workerId(size_t* id) noexcept {
+    static thread_local ThreadPoolImpl* curPool = nullptr;
+    static thread_local ThreadPoolImpl::Worker* curWorker = nullptr;
+
+    if (curPool == this && curWorker != nullptr) {
+        *id = curWorker->index_;
+
+        return true;
+    }
+
+    if (auto w = workers_.find(Thread::currentThreadId()); w) {
+        curPool = this;
+        curWorker = w;
+        *id = w->index_;
+
+        return true;
+    }
+
     return false;
 }
 

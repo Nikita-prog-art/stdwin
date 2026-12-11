@@ -31,6 +31,12 @@ if target_is_windows:
         "-liphlpapi",
         "-ldbghelp",
     ]
+# hash.cpp prefers the system xxHash (it is much faster than the built-in
+# fallback); if the header is there, the binary has to link the library too or
+# every link of libstd fails on XXH3_64bits.
+if any(os.path.exists(p) for p in ("/usr/include/xxhash.h", "/usr/local/include/xxhash.h")):
+    build.ldflags += ["-lxxhash"]
+
 std_sources = sorted(build.glob("$(S)/std/*/*.cpp"))
 unit_sources = [source for source in std_sources if source.endswith("_ut.cpp")]
 library_sources = [source for source in std_sources if not source.endswith("_ut.cpp")]

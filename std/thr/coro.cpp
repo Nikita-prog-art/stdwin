@@ -236,7 +236,9 @@ namespace {
         }
 
         ContImpl* currentCont() {
-            return *contSlot();
+            ContImpl** slot = contSlot();
+
+            return slot != nullptr ? *slot : nullptr;
         }
 
         void* currentCoroId() const noexcept override {
@@ -502,11 +504,15 @@ Mutex* CoroExecutorImpl::createSemaphoreImpl(ObjPool* pool, size_t initial) {
     struct CoroSemaphoreImpl: public Mutex {
         Mutex* lock_;
         IntrusiveList waiters_;
+        Semaphore* threadSem_;
         size_t count_;
+        size_t threadWaiters_;
 
-        CoroSemaphoreImpl(Mutex* lock, size_t initial) noexcept
+        CoroSemaphoreImpl(Mutex* lock, Semaphore* threadSem, size_t initial) noexcept
             : lock_(lock)
+            , threadSem_(threadSem)
             , count_(initial)
+            , threadWaiters_(0)
         {
         }
 
@@ -516,10 +522,18 @@ Mutex* CoroExecutorImpl::createSemaphoreImpl(ObjPool* pool, size_t initial) {
             if (auto cont = (ContImpl*)(Task*)waiters_.popFrontOrNull(); cont) {
                 lock_->unlock();
                 cont->reSchedule();
-            } else {
-                ++count_;
-                lock_->unlock();
+                return;
             }
+
+            if (threadWaiters_ > 0) {
+                --threadWaiters_;
+                lock_->unlock();
+                threadSem_->post();
+                return;
+            }
+
+            ++count_;
+            lock_->unlock();
         }
 
         void wait() noexcept override {
@@ -531,11 +545,22 @@ Mutex* CoroExecutorImpl::createSemaphoreImpl(ObjPool* pool, size_t initial) {
                 return;
             }
 
-            auto cont = ((CoroExecutorImpl*)(CoroExecutor*)nativeHandle())->currentCont();
-            waiters_.pushBack(cont);
-            cont->park([&] {
-                lock_->unlock();
-            });
+            // A waiter on this executor's thread is a fiber: park it and let the
+            // worker run the producers. Anyone else (the main thread, a caller
+            // that only supplies the executor) waits on an ordinary semaphore.
+            auto* exec = (CoroExecutorImpl*)(CoroExecutor*)nativeHandle();
+
+            if (auto cont = exec->currentCont(); cont != nullptr) {
+                waiters_.pushBack(cont);
+                cont->park([&] {
+                    lock_->unlock();
+                });
+                return;
+            }
+
+            ++threadWaiters_;
+            lock_->unlock();
+            threadSem_->wait();
         }
 
         void* nativeHandle() noexcept override {
@@ -558,7 +583,7 @@ Mutex* CoroExecutorImpl::createSemaphoreImpl(ObjPool* pool, size_t initial) {
         }
     };
 
-    return pool->make<CoroSemaphoreImpl>(Mutex::createSpinLock(pool, this), initial);
+    return pool->make<CoroSemaphoreImpl>(Mutex::createSpinLock(pool, this), Semaphore::create(pool, 0), initial);
 }
 
 Semaphore* CoroExecutor::createSemaphore(ObjPool* pool, size_t initial) {

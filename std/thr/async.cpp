@@ -95,7 +95,12 @@ FutureIfaceRef stl::asyncImpl(ProducerIface* prod, ThreadPool* pool) {
 }
 
 FutureIfaceRef stl::asyncImpl(ProducerIface* prod, CoroExecutor* exec) {
-    auto fi = makeIntrusivePtr(exec->currentCoroId() ? new FutureImpl(exec, prod) : new FutureImpl(prod));
+    // A future made with an executor can be awaited from a fiber or from a plain
+    // thread, so its semaphore has to understand both. The old choice looked at
+    // where the future was created, but the wait can happen somewhere else:
+    // spawned on the main thread and awaited inside a fiber, the plain semaphore
+    // blocked the worker that had to run the producer.
+    auto fi = makeIntrusivePtr(new FutureImpl(exec, prod));
 
     exec->spawn([fi] mutable {
         fi->execute();
